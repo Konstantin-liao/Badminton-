@@ -279,12 +279,24 @@ button:disabled { opacity: .5; cursor: default; }
         <button type="button" id="cp" aria-label="增加一面場地">＋</button>
       </div>
     </div>
+    <div class="row">
+      <div>
+        <div style="font-weight:700">一次抽幾輪</div>
+        <div class="sub" id="batch-note"></div>
+      </div>
+      <div class="stepper" role="group" aria-label="一次抽幾輪">
+        <button type="button" id="bm" aria-label="少抽一輪">−</button>
+        <output id="bv" aria-live="polite">1 輪</output>
+        <button type="button" id="bp" aria-label="多抽一輪">＋</button>
+      </div>
+    </div>
     <div class="checks">
       <label class="check"><input type="checkbox" id="o-anim"> 抽籤動畫</label>
       <label class="check"><input type="checkbox" id="o-sound"> 抽籤音效</label>
       <label class="check"><input type="checkbox" id="o-admin"> 至少留一位管理員在場下</label>
       <label class="check"><input type="checkbox" id="o-bal"> 依級數平衡兩隊實力</label>
       <label class="check"><input type="checkbox" id="o-wake"> 螢幕保持不關閉</label>
+      <label class="check"><input type="checkbox" id="o-rnd"> 交手機抽籤的順序每次隨機</label>
     </div>
     <div class="sub" id="admin-note"></div>
   </section>
@@ -388,7 +400,7 @@ button:disabled { opacity: .5; cursor: default; }
     g2: "", l1: "A組", l2: "B組", away: {}, admins: { "志明": 1, "雅婷": 1 }, rounds: [],
     levels: { "志明": 9, "春嬌": 5, "阿哲": 12, "小芳": 4, "建宏": 8, "雅婷": 7, "俊傑": 14, "怡君": 3, "宗翰": 10, "佩珊": 6 },
     noBack: { "怡君": 1 }, balance: true, pairs: [],
-    wake: false, anim: true, sound: true, adminRule: true
+    wake: false, anim: true, sound: true, adminRule: true, batch: 1, randOrder: false
   };
   let selected = null, actName = null, clearArmed = 0;
 
@@ -701,7 +713,28 @@ button:disabled { opacity: .5; cursor: default; }
   const isPending = (r) => !!r && Array.isArray(r.revealed) && namesIn(r).some((n) => !r.revealed.includes(n));
   const pendingRound = () => (isPending(latest()) ? latest() : null);
   // The round being played on court right now.
-  const playingRound = () => (pendingRound() ? st.rounds[st.rounds.length - 2] || null : latest() || null);
+  // Rounds drawn ahead ("一次抽好幾輪") wait with queued=true until they start.
+  const firstQueued = () => st.rounds.find((r) => r.queued) || null;
+  const playingRound = () => {
+    if (pendingRound()) return st.rounds[st.rounds.length - 2] || null;
+    for (let i = st.rounds.length - 1; i >= 0; i--) if (!st.rounds[i].queued) return st.rounds[i];
+    return null;
+  };
+  function promote(Q) {
+    Q.queued = false;
+    save(); render();
+    flash("第 " + Q.no + " 輪開始" + (firstQueued() ? "，後面還有 " + st.rounds.filter((r) => r.queued).length + " 輪已經排好" : ""));
+  }
+  // Draw n rounds in a row; the first one starts now, the rest wait in line.
+  function drawMany(n, animate) {
+    const from = st.rounds.length + 1;
+    for (let i = 0; i < n; i++) {
+      if (!doDraw(animate && n === 1)) return i > 0;
+      if (i > 0) { latest().queued = true; save(); }
+    }
+    if (n > 1) { render(); flash("已排好第 " + from + "～" + (from + n - 1) + " 輪，第 " + from + " 輪先開始。"); }
+    return true;
+  }
   const finishedOf = (P) => (P && Array.isArray(P.finished) ? P.finished : []);
   function stillPlaying(P) {
     const fin = finishedOf(P), on = [];
@@ -724,6 +757,13 @@ button:disabled { opacity: .5; cursor: default; }
     const P = playingRound(); if (!P) return;
     P.finished = finishedOf(P).slice();
     if (!P.finished.includes(k)) P.finished.push(k);
+    const Q = firstQueued();
+    if (Q) {
+      // rounds already drawn ahead: the next one starts once every court is done
+      if (P.finished.length >= courtsOf(P).length) promote(Q);
+      else { save(); render(); flash("場地 " + k + " 打完了，等其他場地打完就換第 " + Q.no + " 輪。"); }
+      return;
+    }
     let N = pendingRound();
     if (!N) {
       // first court done: draw the whole next round now (everyone counted, fully random)
@@ -738,7 +778,9 @@ button:disabled { opacity: .5; cursor: default; }
     if (N) { letThemDraw(N, freeToDraw(N, P)); return; }
     // no pending round: everyone is done at once
     if (P) { P.finished = courtsOf(P).map((c, i) => i + 1); }
-    doDraw(true);
+    const Q = firstQueued();
+    if (Q) { promote(Q); return; }
+    drawMany(st.batch || 1, true);
   }
 
   // What is on each court right now: a full draw sets every court, a single-court draw replaces one.
@@ -1055,8 +1097,9 @@ button:disabled { opacity: .5; cursor: default; }
     const revealedSet = {}; (only && Array.isArray(r.revealed) ? r.revealed : []).forEach((n) => (revealedSet[n] = 1));
     const onlySet = only ? Object.fromEntries(only.map((n) => [n, 1])) : null;
     slots.forEach((x) => { if (revealedSet[x.name]) { x.t.textContent = x.name; x.node.classList.add("filled"); } });
-    const queueList = slots.filter((x) => !revealedSet[x.name] && (!onlySet || onlySet[x.name]))
-      .sort((x, y) => (rank[x.name] ?? 1e9) - (rank[y.name] ?? 1e9));
+    const queueBase = slots.filter((x) => !revealedSet[x.name] && (!onlySet || onlySet[x.name]));
+    // roster order makes passing the phone around easy; random order if the organiser prefers
+    const queueList = st.randOrder ? shuffle(queueBase) : queueBase.sort((x, y) => (rank[x.name] ?? 1e9) - (rank[y.name] ?? 1e9));
     const markDrawn = (x) => { revealedSet[x.name] = 1; if (Array.isArray(r.revealed) && !r.revealed.includes(x.name)) { r.revealed.push(x.name); save(); } };
     const total = queueList.length;
     const S = stage = { root, timers: [], done: false, phase: "hand", cur: null };
@@ -1217,7 +1260,7 @@ button:disabled { opacity: .5; cursor: default; }
     const hid = (n) => isPending(r) && !r.revealed.includes(n);
     const card = mk("div", "round" + (live ? " latest" : ""));
     const h = mk("div", "round-h");
-    h.appendChild(mk("h2", "", roundTitle(r) + (r.edited ? "（手動調整過）" : "")));
+    h.appendChild(mk("h2", "", roundTitle(r) + (r.queued ? "（預排）" : "") + (r.edited ? "（手動調整過）" : "")));
     let rp = 0, ro = 0;
     r.groups.forEach((g) => { rp += g.rp || 0; ro += g.ro || 0; });
     h.appendChild(mk("span", "rep " + (rp + ro === 0 ? "good" : "bad"),
@@ -1290,7 +1333,7 @@ button:disabled { opacity: .5; cursor: default; }
       row.appendChild(info);
       if (fin.includes(i + 1)) row.appendChild(mk("span", "meta", "已打完"));
       else {
-        const bt = mk("button", "small-btn", N ? "打完了，換他們抽" : "打完了，先抽下一輪"); bt.type = "button";
+        const bt = mk("button", "small-btn", firstQueued() ? "打完了" : N ? "打完了，換他們抽" : "打完了，先抽下一輪"); bt.type = "button";
         bt.addEventListener("click", () => { audio(); courtFinished(i + 1); });
         row.appendChild(bt);
       }
@@ -1476,6 +1519,11 @@ button:disabled { opacity: .5; cursor: default; }
     $("court-note").textContent = "出席 " + total + " 人，每輪開 " + use + " 面場地、" + Math.max(0, total - use * 4) + " 人輪空" +
       (use && !capFeasible() ? "。輪空的人太少，沒辦法做到每人最多連打 2 輪，會讓連打最久的人先休息（可以減少場地數）" : "");
     $("cv").textContent = st.courts ? st.courts + " 面" : "不限";
+    const nb = st.batch || 1;
+    $("bv").textContent = nb + " 輪";
+    $("batch-note").textContent = nb > 1
+      ? "按一次就排好 " + nb + " 輪，第一輪先開始，其他輪標示「預排」，打完再按下一輪開始。一次抽多輪時不會跑交手機抽籤的畫面。"
+      : "每按一次抽一輪。";
     const adm = A.concat(B).filter(isAdmin);
     let t;
     if (!adm.length) t = "還沒有管理員。點名單裡的名字就能設定。";
@@ -1507,7 +1555,11 @@ button:disabled { opacity: .5; cursor: default; }
       cross: "每隊固定一位" + l1 + "搭一位" + l2 + "（例如老手帶新手）。兩組人數對不齊時，多出來的人會另外湊一場或輪空。"
     }[st.mode];
     $("redo").disabled = st.rounds.length === 0;
-    $("draw").textContent = !st.rounds.length ? "抽下一輪" : pendingRound() ? "繼續抽籤" : "全部打完，抽下一輪";
+    const nb = st.batch || 1, Q = firstQueued();
+    $("draw").textContent = !st.rounds.length ? (nb > 1 ? "一次抽 " + nb + " 輪" : "抽下一輪")
+      : pendingRound() ? "繼續抽籤"
+      : Q ? "全部打完，開始第 " + Q.no + " 輪"
+      : nb > 1 ? "全部打完，再抽 " + nb + " 輪" : "全部打完，抽下一輪";
     renderAtt(); renderLvTable(); renderPairs(); renderRounds(); renderStats();
   }
 
@@ -1531,6 +1583,10 @@ button:disabled { opacity: .5; cursor: default; }
   ["mix", "sep", "cross"].forEach((m) => $("m-" + m).addEventListener("click", () => { st.mode = m; save(); render(); }));
   $("cm").addEventListener("click", () => { st.courts = Math.max(0, st.courts - 1); save(); renderNotes(); });
   $("cp").addEventListener("click", () => { st.courts = Math.min(30, st.courts + 1); save(); renderNotes(); });
+  $("bm").addEventListener("click", () => { st.batch = Math.max(1, (st.batch || 1) - 1); save(); render(); });
+  $("bp").addEventListener("click", () => { st.batch = Math.min(10, (st.batch || 1) + 1); save(); render(); });
+  $("o-rnd").checked = !!st.randOrder;
+  $("o-rnd").addEventListener("change", () => { st.randOrder = $("o-rnd").checked; save(); });
   $("o-wake").addEventListener("change", () => { st.wake = $("o-wake").checked; save(); applyWake(); });
   $("o-anim").addEventListener("change", () => { st.anim = $("o-anim").checked; save(); });
   $("o-sound").addEventListener("change", () => { st.sound = $("o-sound").checked; save(); });
@@ -1557,10 +1613,15 @@ button:disabled { opacity: .5; cursor: default; }
   $("add-a").addEventListener("click", () => addName("a"));
   $("add-b").addEventListener("click", () => addName("b"));
   $("newname").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); addName("a"); } });
-  $("draw").addEventListener("click", () => { audio(); if (!st.rounds.length) doDraw(true); else continueDraw(); });
+  $("draw").addEventListener("click", () => { audio(); if (!st.rounds.length) drawMany(st.batch || 1, true); else continueDraw(); });
   $("redo").addEventListener("click", () => {
     if (!st.rounds.length) return;
     const removed = st.rounds.pop();
+    if (removed.queued) {
+      if (!doDraw(false)) { st.rounds.push(removed); render(); return; }
+      latest().queued = true; save(); render(); flash("已重抽第 " + removed.no + " 輪（預排）");
+      return;
+    }
     if (Array.isArray(removed.revealed)) {
       // re-draw a round that is being drawn in two parts: start its draw over
       if (!doDraw(false)) { st.rounds.push(removed); render(); return; }
