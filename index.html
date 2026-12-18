@@ -690,17 +690,33 @@ button:disabled { opacity: .5; cursor: default; }
     if (!st.adminRule || admins.length < 2) return "";
     if (units.some((u) => u.bench.some(isAdmin))) return "ok";
     const cand = priority(admins, H).reverse(); // least deserving to play first
-    for (const a of cand) {
-      for (const u of units) {
-        const k = Object.keys(u.pools).find((c) => u.pools[c].includes(a));
-        if (!k) continue;
-        const pa = partnerOf(a);
-        if (pa && Object.values(u.pools).some((pl) => pl.includes(pa))) continue; // would split a fixed pair
-        const b = u.bench.find((n) => !isAdmin(n) && !tired(n, H) && !partnerOf(n) && u.allow(k, n));
-        if (!b) continue;
-        u.pools[k][u.pools[k].indexOf(a)] = b;
-        u.bench[u.bench.indexOf(b)] = a;
-        return "ok";
+    // Pass 1: swap in someone who is fresh. Pass 2: the admin rule wins over the 2-in-a-row limit
+    // (but never over people marked 不連打), because the bench is often full of people who just played twice.
+    const okSub = [(n) => !tired(n, H), (n) => !st.noBack[n]];
+    for (const ok of okSub) {
+      for (const a of cand) {
+        for (const u of units) {
+          const k = Object.keys(u.pools).find((c) => u.pools[c].includes(a));
+          if (!k) continue;
+          const pa = partnerOf(a);
+          const k2 = pa ? Object.keys(u.pools).find((c) => u.pools[c].includes(pa)) : null;
+          if (k2) {
+            // the admin plays with a fixed partner: the two of them sit out together, two others come in
+            const free = (kk, not) => u.bench.find((n) => n !== not && !isAdmin(n) && ok(n) && !partnerOf(n) && u.allow(kk, n));
+            // only with fresh subs: benching two at a time with tired subs would keep everyone else on court for good
+            if (ok !== okSub[0]) continue;
+            const b1 = free(k), b2 = b1 && free(k2, b1);
+            if (!b1 || !b2) continue;
+            u.pools[k][u.pools[k].indexOf(a)] = b1; u.pools[k2][u.pools[k2].indexOf(pa)] = b2;
+            u.bench[u.bench.indexOf(b1)] = a; u.bench[u.bench.indexOf(b2)] = pa;
+            return "ok";
+          }
+          const b = u.bench.find((n) => !isAdmin(n) && ok(n) && !partnerOf(n) && u.allow(k, n));
+          if (!b) continue;
+          u.pools[k][u.pools[k].indexOf(a)] = b;
+          u.bench[u.bench.indexOf(b)] = a;
+          return "ok";
+        }
       }
     }
     return "fail";
